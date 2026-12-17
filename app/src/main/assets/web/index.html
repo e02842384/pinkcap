@@ -1,0 +1,80 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;font-family:sans-serif}
+body{background:#ffd6e7;color:#6b1039;padding:16px;display:flex;flex-direction:column;gap:12px;min-height:100vh}
+h1{font-size:22px;color:#d6246e;text-align:center}
+.card{background:#fff5f9;border-radius:28px;padding:14px;box-shadow:inset 0 3px 12px #f3a6c455}
+button,select{border:0;border-radius:18px;font-size:17px;padding:14px;width:100%;background:#fff;color:#8a1650;box-shadow:0 4px 0 #f3a6c4}
+button.go{background:#d6246e;color:#fff;box-shadow:0 4px 0 #99134b}
+button:disabled{opacity:.5}
+#stage{position:relative;border-radius:22px;overflow:hidden;background:#000;display:none}
+video{width:100%;max-height:48vh;display:block}
+#ov{position:absolute;left:6%;right:6%;bottom:12%;text-align:center;font-size:24px;font-weight:800;color:#fff;text-shadow:0 2px 6px #000;line-height:1.5}
+#ov b{color:#ff6fa8;font-weight:800}
+#st{text-align:center;font-size:15px;min-height:22px}
+#list{max-height:30vh;overflow:auto;font-size:15px;line-height:1.8}
+#list div{padding:4px 8px;border-radius:10px}
+#list div.on{background:#ffd6e7}
+</style></head><body>
+<h1>Pinkcap — كابشن مجاني على الموبايل</h1>
+<input type="file" id="f" accept="video/*" hidden>
+<button id="pick">اختار فيديو</button>
+<select id="lang"><option value="">اللغة: تلقائي</option><option value="arabic">عربي</option><option value="english">English</option></select>
+<div id="stage"><video id="v" controls playsinline></video><div id="ov"></div></div>
+<button class="go" id="go" disabled>اعمل الكابشن</button>
+<div id="st"></div>
+<div class="card" id="box" style="display:none"><div id="list"></div><br><button id="srt">احفظ SRT في Downloads</button></div>
+<script type="module">
+import {pipeline,env} from '/lib/transformers.web.min.js';
+env.allowRemoteModels=false;env.allowLocalModels=true;env.localModelPath='/models/';env.useBrowserCache=false;
+env.backends.onnx.wasm.wasmPaths='/lib/';env.backends.onnx.wasm.numThreads=1;env.backends.onnx.wasm.proxy=false;
+const $=id=>document.getElementById(id);let file,pages=[],asr;
+const st=t=>$('st').textContent=t;
+$('pick').onclick=()=>$('f').click();
+$('f').onchange=e=>{file=e.target.files[0];if(!file)return;$('v').src=URL.createObjectURL(file);$('stage').style.display='block';$('go').disabled=false;$('box').style.display='none';st(file.name)};
+export function group(words){
+  const out=[];let cur=[];
+  const flush=()=>{if(cur.length){out.push({start:cur[0].s,end:cur[cur.length-1].e,words:cur});cur=[]}};
+  for(const w of words){
+    if(cur.length&&(w.s-cur[cur.length-1].e>0.8))flush();
+    cur.push(w);
+    if(cur.length>=4||/[.!?؟،,]$/.test(w.t.trim()))flush();
+  }
+  flush();return out;
+}
+const ts=x=>{const h=Math.floor(x/3600),m=Math.floor(x%3600/60),s=Math.floor(x%60),ms=Math.round((x%1)*1000);const p=(n,l=2)=>String(n).padStart(l,'0');return `${p(h)}:${p(m)}:${p(s)},${p(ms,3)}`};
+const srt=ps=>ps.map((p,i)=>`${i+1}\n${ts(p.start)} --> ${ts(p.end)}\n${p.words.map(w=>w.t.trim()).join(' ')}\n`).join('\n');
+async function audio(){
+  const ctx=new AudioContext({sampleRate:16000});
+  const buf=await ctx.decodeAudioData(await file.arrayBuffer());
+  const a=buf.getChannelData(0);
+  if(buf.numberOfChannels<2)return a;
+  const b=buf.getChannelData(1),m=new Float32Array(a.length);
+  for(let i=0;i<a.length;i++)m[i]=(a[i]+b[i])/2;return m;
+}
+$('go').onclick=async()=>{
+  $('go').disabled=true;
+  try{
+    st('بفك صوت الفيديو...');const a=await audio();
+    if(!asr){st('بحمّل النموذج (أول مرة أبطأ)...');asr=await pipeline('automatic-speech-recognition','whisper-base',{device:'wasm',dtype:'q8'})}
+    st('بسمع الكلام وبكتبه... ممكن ياخد دقيقة');
+    const lang=$('lang').value;
+    const r=await asr(a,{return_timestamps:'word',chunk_length_s:30,stride_length_s:5,task:'transcribe',...(lang?{language:lang}:{})});
+    const words=r.chunks.map(c=>({t:c.text,s:c.timestamp[0],e:c.timestamp[1]??c.timestamp[0]+0.4}));
+    pages=group(words);
+    $('list').innerHTML=pages.map((p,i)=>`<div id="p${i}">${p.words.map(w=>w.t.trim()).join(' ')}</div>`).join('');
+    $('box').style.display='block';st(pages.length?'خلص ✓ شغّل الفيديو':'ماسمعتش كلام في الفيديو');
+  }catch(e){st('حصل خطأ: '+(e.message||e))}
+  $('go').disabled=false;
+};
+$('v').ontimeupdate=()=>{
+  const t=$('v').currentTime;const i=pages.findIndex(p=>t>=p.start&&t<=p.end+0.3);
+  document.querySelectorAll('#list .on').forEach(d=>d.className='');
+  if(i<0){$('ov').innerHTML='';return}
+  $('ov').innerHTML=pages[i].words.map(w=>t>=w.s&&t<=w.e?`<b>${w.t.trim()}</b>`:w.t.trim()).join(' ');
+  const d=$('p'+i);d.className='on';
+};
+$('srt').onclick=()=>window.Android&&Android.save((file.name.replace(/\.[^.]+$/,'')||'video')+'.srt',srt(pages));
+window.__t={group,srt};
+</script></body></html>
